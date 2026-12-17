@@ -33,6 +33,7 @@ import {
   fetchAdminBoundaryGeoJson,
   renderAdminBoundaryGeoJson,
   fetchAndRenderAllProvinceBoundaries,
+  getSharedCanvasRenderer,
 } from '../utils/map-layers.js';
 import {
   matchProvinceByNameOrAlias,
@@ -83,6 +84,10 @@ let sensitiveLayerGroup = null;
 const markerMap = new Map();
 const markerEntryMap = new Map();
 let mapBoundaryReqSeq = 0;
+let mapFocusSeq = 0;
+let activeFocusMoveEndHandler = null;
+let lastRenderedBoundaryCode = null;
+let lastStaticOverlaySignature = '';
 let searchDebounceTimer = null;
 let isMapInitializing = false;
 let isActiveTab = true;
@@ -90,6 +95,18 @@ let isDirty = false;
 let listenersAttached = false;
 let mapInitCount = 0;
 const lastMarkerMetrics = { created: 0, updated: 0, removed: 0, reused: 0 };
+const gisPerfMetrics = {
+  clickHandlerMs: 0,
+  timeToFlyStartMs: 0,
+  cameraFlyMs: 0,
+  markerUpdateMs: 0,
+  boundaryFetchMs: 0,
+  boundaryRenderMs: 0,
+  boundaryReused: false,
+  boundaryVertexCount: 0,
+  managedMarkerCount: 0,
+  bufferCircleCount: 0,
+};
 
 const uniqueProvinces = computed(() => {
   const provinces = new Set(projects.value.map((p) => p.tinh).filter(Boolean));
@@ -348,6 +365,7 @@ const highlightProjectBoundary = async ({
   lat = null,
   lng = null,
   fitBounds = false,
+  waitForCameraPromise = null,
 }) => {
   if (!map || !window.L || !adminBoundaryLayerGroup) return;
   const reqId = ++mapBoundaryReqSeq;
@@ -356,6 +374,7 @@ const highlightProjectBoundary = async ({
 
   boundaryStatus.value = 'loading';
   boundaryStatusText.value = 'Đang tải ranh giới hành chính...';
+  const tBoundaryStart = performance.now();
 
   try {
     let resolved = null;
@@ -386,20 +405,58 @@ const highlightProjectBoundary = async ({
       return;
     }
 
-    // 3. Tải và kiểm tra chất lượng GeoJSON trước khi chạm vào layerGroup
-    const featureCollection = await fetchAdminBoundaryGeoJson(resolved.code, {
-      abortKey: 'map-unit-boundary',
-    });
-    if (reqId !== mapBoundaryReqSeq) return;
+    // Tái sử dụng lớp GeoJSON đã vẽ nếu vẫn thuộc cùng đơn vị hành chính
+    if (
+      lastRenderedBoundaryCode === resolved.code &&
+      adminBoundaryLayerGroup.getLayers().length > 0
+    ) {
+      gisPerfMetrics.boundaryFetchMs = Number((performance.now() - tBoundaryStart).toFixed(2));
+      gisPerfMetrics.boundaryRenderMs = 0;
+      gisPerfMetrics.boundaryReused = true;
+      if (fitBounds) {
+        const layers = adminBoundaryLayerGroup.getLayers();
+        const existingBounds = layers[0]?.getBounds?.();
+        if (existingBounds && existingBounds.isValid()) {
+          map.fitBounds(existingBounds, {
+            padding: [24, 24],
+            maxZoom: resolved.level === 'ward' ? 14 : 11,
+          });
+        }
+      }
+    } else {
+      // 3. Tải và kiểm tra chất lượng GeoJSON trước khi chạm vào layerGroup
+      const featureCollection = await fetchAdminBoundaryGeoJson(resolved.code, {
+        abortKey: 'map-unit-boundary',
+      });
+      if (reqId !== mapBoundaryReqSeq) return;
+      gisPerfMetrics.boundaryFetchMs = Number((performance.now() - tBoundaryStart).toFixed(2));
+      gisPerfMetrics.boundaryReused = false;
 
-    renderAdminBoundaryGeoJson(window.L, map, adminBoundaryLayerGroup, featureCollection, {
-      fitBounds,
-      maxZoom: resolved.level === 'ward' ? 14 : 11,
-      color: '#15803d',
-      fillColor: '#16a34a',
-      weight: 2.8,
-      fillOpacity: 0.1,
-    });
+      // Chờ camera dừng hẳn (nếu đang bay) để tránh vẽ GeoJSON giữa chừng gây giật animation
+      if (waitForCameraPromise) {
+        await waitForCameraPromise;
+        if (reqId !== mapBoundaryReqSeq) return;
+      }
+
+      const tRenderStart = performance.now();
+      const rendered = renderAdminBoundaryGeoJson(
+        window.L,
+        map,
+        adminBoundaryLayerGroup,
+        featureCollection,
+        {
+          fitBounds,
+          maxZoom: resolved.level === 'ward' ? 14 : 11,
+          color: '#15803d',
+          fillColor: '#16a34a',
+          weight: 2.8,
+          fillOpacity: 0.1,
+        }
+      );
+      lastRenderedBoundaryCode = resolved.code;
+      gisPerfMetrics.boundaryRenderMs = Number((performance.now() - tRenderStart).toFixed(2));
+      gisPerfMetrics.boundaryVertexCount = rendered?.vertexCount || 0;
+    }
 
     if (reqId !== mapBoundaryReqSeq) return;
     activeBoundaryLabel.value = resolved.label;
@@ -426,11 +483,21 @@ const highlightProjectBoundary = async ({
 
 const renderStaticGisOverlays = () => {
   if (!map || !sensitiveLayerGroup || !window.L) return;
+  const sig = `${showSensitiveLayers.value}:${gisStaticLayers?.industrialParks?.length || 0}:${gisStaticLayers?.sensitiveZones?.length || 0}`;
+  if (
+    sig === lastStaticOverlaySignature &&
+    (!showSensitiveLayers.value || sensitiveLayerGroup.getLayers().length > 0)
+  ) {
+    return;
+  }
+  lastStaticOverlaySignature = sig;
   sensitiveLayerGroup.clearLayers();
   if (!showSensitiveLayers.value || !gisStaticLayers) return;
 
+  const canvasRenderer = getSharedCanvasRenderer(window.L);
   for (const kcn of gisStaticLayers.industrialParks || []) {
     const circle = window.L.circle([kcn.lat, kcn.lng], {
+      renderer: canvasRenderer,
       radius: kcn.radiusKm * 1000,
       color: '#7C3AED',
       weight: 1.5,
@@ -450,6 +517,7 @@ const renderStaticGisOverlays = () => {
 
   for (const sz of gisStaticLayers.sensitiveZones || []) {
     const circle = window.L.circle([sz.lat, sz.lng], {
+      renderer: canvasRenderer,
       radius: sz.radiusKm * 1000,
       color: '#D65B5B',
       weight: 1.5,
@@ -478,13 +546,14 @@ const toggleSensitiveLayers = () => {
   renderStaticGisOverlays();
 };
 
-const createProjectLayerEntry = (p, signature) => {
+const createProjectLayerEntry = (p, signature, deferClusterAdd = false) => {
   const color = getNhomColor(p.nhom_du_an);
   const radiusMeters = Number(p.impact_radius_meters) || 1000;
 
   let bufferCircle = null;
   if (showImpactBuffers.value && bufferLayerGroup) {
     bufferCircle = window.L.circle([p.latitude, p.longitude], {
+      renderer: getSharedCanvasRenderer(window.L),
       radius: radiusMeters,
       color,
       weight: 1.5,
@@ -502,7 +571,7 @@ const createProjectLayerEntry = (p, signature) => {
   const iconHtml = `
     <div class="gis-pin" style="--pin-color: ${color}">
       <svg viewBox="0 0 24 36" width="28" height="38">
-        <path fill="${color}" stroke="#ffffff" stroke-width="1.8" d="M12 0C5.38 0 0 5.38 0 12c0 9 12 24 12 24s12-15 12-24c0-6.62-5.38-12-12-12z" filter="drop-shadow(0 3px 6px rgba(0,0,0,0.35))"/>
+        <path fill="${color}" stroke="#ffffff" stroke-width="1.8" d="M12 0C5.38 0 0 5.38 0 12c0 9 12 24 12 24s12-15 12-24c0-6.62-5.38-12-12-12z"/>
         <circle cx="12" cy="12" r="4.5" fill="#ffffff"/>
       </svg>
     </div>
@@ -553,7 +622,9 @@ const createProjectLayerEntry = (p, signature) => {
   `;
 
   marker.bindPopup(popupContent);
-  clusterGroup.addLayer(marker);
+  if (!deferClusterAdd) {
+    clusterGroup.addLayer(marker);
+  }
 
   return { project: p, marker, bufferCircle, signature };
 };
@@ -572,6 +643,7 @@ const removeLayerEntry = (id, entry) => {
 
 const updateMapMarkers = (shouldFit = true) => {
   if (!map || !clusterGroup || !window.L) return;
+  const tStart = performance.now();
 
   const nextList = filteredProjects.value;
   const { toAdd, toUpdate, toRemove, unchanged } = diffProjectMarkers(
@@ -586,8 +658,13 @@ const updateMapMarkers = (shouldFit = true) => {
   lastMarkerMetrics.reused = unchanged.length;
 
   if (toAdd.length === 0 && toUpdate.length === 0 && toRemove.length === 0) {
+    gisPerfMetrics.managedMarkerCount = markerMap.size;
+    gisPerfMetrics.bufferCircleCount = bufferLayerGroup ? bufferLayerGroup.getLayers().length : 0;
     return;
   }
+
+  const batchAddMarkers = [];
+  const useBatchAdd = typeof clusterGroup.addLayers === 'function';
 
   for (const { id, entry } of toRemove) {
     removeLayerEntry(id, entry);
@@ -595,16 +672,26 @@ const updateMapMarkers = (shouldFit = true) => {
 
   for (const { id, project, signature, existing } of toUpdate) {
     removeLayerEntry(id, existing);
-    const entry = createProjectLayerEntry(project, signature);
+    const entry = createProjectLayerEntry(project, signature, useBatchAdd);
     markerEntryMap.set(id, entry);
     markerMap.set(id, entry.marker);
+    if (useBatchAdd) batchAddMarkers.push(entry.marker);
   }
 
   for (const { id, project, signature } of toAdd) {
-    const entry = createProjectLayerEntry(project, signature);
+    const entry = createProjectLayerEntry(project, signature, useBatchAdd);
     markerEntryMap.set(id, entry);
     markerMap.set(id, entry.marker);
+    if (useBatchAdd) batchAddMarkers.push(entry.marker);
   }
+
+  if (useBatchAdd && batchAddMarkers.length > 0) {
+    clusterGroup.addLayers(batchAddMarkers);
+  }
+
+  gisPerfMetrics.markerUpdateMs = Number((performance.now() - tStart).toFixed(2));
+  gisPerfMetrics.managedMarkerCount = markerMap.size;
+  gisPerfMetrics.bufferCircleCount = bufferLayerGroup ? bufferLayerGroup.getLayers().length : 0;
 
   const displaySetChanged = toAdd.length > 0 || toRemove.length > 0;
   if (shouldFit && displaySetChanged && nextList.length > 0) {
@@ -618,10 +705,77 @@ const updateMapMarkers = (shouldFit = true) => {
   }
 };
 
+const openFocusedMarkerPopup = (marker, focusId) => {
+  if (!marker || focusId !== mapFocusSeq || !map) return;
+  if (clusterGroup && typeof clusterGroup.zoomToShowLayer === 'function') {
+    clusterGroup.zoomToShowLayer(marker, () => {
+      if (focusId === mapFocusSeq && map) {
+        marker.openPopup();
+      }
+    });
+  } else {
+    marker.openPopup();
+  }
+};
+
 const focusProject = (p) => {
+  const tClickStart = performance.now();
+  const focusId = ++mapFocusSeq;
   selectedProjectId.value = p.id;
   if (!map) return;
-  map.flyTo([p.latitude, p.longitude], 15, { duration: 1 });
+
+  if (activeFocusMoveEndHandler) {
+    map.off('moveend', activeFocusMoveEndHandler);
+    activeFocusMoveEndHandler = null;
+  }
+
+  const targetLat = Number(p.latitude);
+  const targetLng = Number(p.longitude);
+  const currentCenter = map.getCenter();
+  const alreadyAtTarget =
+    map.getZoom() === 15 &&
+    Math.abs(currentCenter.lat - targetLat) < 1e-4 &&
+    Math.abs(currentCenter.lng - targetLng) < 1e-4;
+
+  let flyTimer = null;
+  const flyDonePromise = new Promise((resolve) => {
+    if (alreadyAtTarget) {
+      gisPerfMetrics.cameraFlyMs = 0;
+      resolve();
+      return;
+    }
+    const finish = () => {
+      if (flyTimer) {
+        clearTimeout(flyTimer);
+        flyTimer = null;
+      }
+      if (activeFocusMoveEndHandler && map) {
+        map.off('moveend', activeFocusMoveEndHandler);
+        activeFocusMoveEndHandler = null;
+      }
+      if (focusId === mapFocusSeq) {
+        gisPerfMetrics.cameraFlyMs = Number((performance.now() - tClickStart).toFixed(2));
+      }
+      resolve();
+    };
+    activeFocusMoveEndHandler = finish;
+    map.once('moveend', finish);
+    // Phòng trường hợp Leaflet bỏ qua moveend khi người dùng kéo hoặc tọa độ trùng khít
+    flyTimer = setTimeout(finish, 1400);
+  });
+
+  if (!alreadyAtTarget) {
+    map.flyTo([targetLat, targetLng], 15, { duration: 1 });
+  }
+  gisPerfMetrics.timeToFlyStartMs = Number((performance.now() - tClickStart).toFixed(2));
+
+  const marker = markerMap.get(p.id);
+  flyDonePromise.then(() => {
+    if (focusId === mapFocusSeq && marker) {
+      openFocusedMarkerPopup(marker, focusId);
+    }
+  });
+
   const wardName = p.phuong_xa || p.form_data?.phuongXa || p.form_data?.ward || '';
   highlightProjectBoundary({
     provinceName: p.tinh,
@@ -629,13 +783,10 @@ const focusProject = (p) => {
     lat: p.latitude,
     lng: p.longitude,
     fitBounds: false,
+    waitForCameraPromise: flyDonePromise,
   });
-  const marker = markerMap.get(p.id);
-  if (marker) {
-    setTimeout(() => {
-      marker.openPopup();
-    }, 900);
-  }
+
+  gisPerfMetrics.clickHandlerMs = Number((performance.now() - tClickStart).toFixed(2));
 };
 
 watch(searchQuery, (nextVal) => {
@@ -654,6 +805,7 @@ watch([filterNhom, filterHoSo, filterQcvn, filterTinh], () => {
     highlightProjectBoundary({ provinceName: filterTinh.value, fitBounds: true });
   } else if (adminBoundaryLayerGroup && !selectedProjectId.value) {
     adminBoundaryLayerGroup.clearLayers();
+    lastRenderedBoundaryCode = null;
     activeBoundaryLabel.value = '';
     boundaryStatus.value = 'idle';
     boundaryStatusText.value = '';
@@ -761,7 +913,7 @@ const initMap = async () => {
     await nextTick();
     if (isUnmounted || !document.getElementById('gis-map')) return;
 
-    map = L.map('gis-map', { zoomControl: false }).setView(
+    map = L.map('gis-map', { zoomControl: false, preferCanvas: true }).setView(
       [DEFAULT_LAT, DEFAULT_LNG],
       DEFAULT_ZOOM
     );
@@ -784,6 +936,10 @@ const initMap = async () => {
       clusterGroup = L.markerClusterGroup({
         maxClusterRadius: 40,
         showCoverageOnHover: false,
+        chunkedLoading: true,
+        chunkInterval: 120,
+        chunkDelay: 25,
+        removeOutsideVisibleBounds: true,
       });
       map.addLayer(clusterGroup);
     } else {
@@ -806,6 +962,7 @@ const initMap = async () => {
 onMounted(() => {
   isUnmounted = false;
   isActiveTab = true;
+  window.__gisPerf = gisPerfMetrics;
   window.__gisViewProject = (id) => {
     emit('view-project', id);
   };
@@ -839,6 +996,10 @@ onDeactivated(() => {
   abortPendingRequest('map-unit-locate');
   abortPendingRequest('map-unit-boundary');
   if (map) {
+    if (activeFocusMoveEndHandler) {
+      map.off('moveend', activeFocusMoveEndHandler);
+      activeFocusMoveEndHandler = null;
+    }
     map.closePopup();
   }
 });
@@ -846,6 +1007,8 @@ onDeactivated(() => {
 onUnmounted(() => {
   isUnmounted = true;
   isActiveTab = false;
+  lastRenderedBoundaryCode = null;
+  lastStaticOverlaySignature = '';
   detachMapListeners();
   window.removeEventListener(DATA_INVALIDATED_EVENT, handleDataInvalidated);
   if (searchDebounceTimer) {
@@ -859,9 +1022,14 @@ onUnmounted(() => {
   markerMap.clear();
   markerEntryMap.clear();
   if (map) {
+    if (activeFocusMoveEndHandler) {
+      map.off('moveend', activeFocusMoveEndHandler);
+      activeFocusMoveEndHandler = null;
+    }
     map.remove();
     map = null;
   }
+  delete window.__gisPerf;
   delete window.__gisViewProject;
 });
 </script>

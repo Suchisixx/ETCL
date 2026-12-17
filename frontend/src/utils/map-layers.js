@@ -15,7 +15,7 @@ import { validateBoundaryGeoJson } from './geojson-validator.js';
 const BOUNDARY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const sharedCanvasRenderers = new WeakMap();
 
-function getSharedCanvasRenderer(L) {
+export function getSharedCanvasRenderer(L) {
   if (!L || typeof L.canvas !== 'function') return undefined;
   let renderer = sharedCanvasRenderers.get(L);
   if (!renderer) {
@@ -37,18 +37,27 @@ export function createBaseTileLayer(L, mode, map, onLayerReplaced) {
       attribution: '&copy; Google Satellite Hybrid',
       subdomains: ['0', '1', '2', '3'],
       maxZoom: 20,
+      updateWhenZooming: false,
+      updateWhenIdle: true,
+      keepBuffer: 3,
     });
   } else if (mode === 'landuse') {
     layer = L.tileLayer(OSM_LANDUSE_URL, {
       attribution: OSM_ATTRIBUTION,
       subdomains: ['a', 'b', 'c'],
       maxZoom: 19,
+      updateWhenZooming: false,
+      updateWhenIdle: true,
+      keepBuffer: 3,
     });
   } else {
     layer = L.tileLayer(CARTO_VOYAGER_URL, {
       attribution: CARTO_ATTRIBUTION,
       subdomains: ['0', '1', '2', '3'],
       maxZoom: 20,
+      updateWhenZooming: false,
+      updateWhenIdle: true,
+      keepBuffer: 3,
     });
   }
 
@@ -173,6 +182,22 @@ export async function fetchAdminBoundaryGeoJson(code, options = {}) {
   return fc;
 }
 
+function countGeoJsonVertices(featureCollection) {
+  let total = 0;
+  const countCoords = (coords) => {
+    if (!Array.isArray(coords) || coords.length === 0) return;
+    if (typeof coords[0] === 'number') {
+      total += 1;
+      return;
+    }
+    for (const item of coords) countCoords(item);
+  };
+  for (const feat of featureCollection?.features || []) {
+    countCoords(feat?.geometry?.coordinates);
+  }
+  return total;
+}
+
 /**
  * Vẽ GeoJSON ranh giới hành chính đã kiểm định lên layerGroup.
  */
@@ -209,7 +234,7 @@ export function renderAdminBoundaryGeoJson(L, map, layerGroup, featureCollection
   if (map && options.fitBounds !== false) {
     map.fitBounds(bounds, { padding: [24, 24], maxZoom: options.maxZoom || 14 });
   }
-  return { layer, bounds };
+  return { layer, bounds, vertexCount: countGeoJsonVertices(featureCollection) };
 }
 
 /**
