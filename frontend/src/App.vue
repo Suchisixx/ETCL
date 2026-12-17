@@ -11,6 +11,7 @@ import {
   setApiCacheUserScope,
   clearApiCache,
   AUTH_EXPIRED_EVENT,
+  DATA_INVALIDATED_EVENT,
 } from './services/apiClient.js';
 import AuthModal from './components/AuthModal.vue';
 
@@ -435,9 +436,21 @@ const handleVisibilityChange = () => {
   );
 };
 
+const handleDataInvalidated = (evt) => {
+  if (!currentUser.value) return;
+  const groups = evt?.detail?.groups || [];
+  if (groups.includes('reminders') || groups.includes('projects')) {
+    fetchUrgentReminderCount({ forceRefresh: true });
+  }
+  if (groups.includes('thong-bao')) {
+    taiSoThongBaoChuaDoc();
+  }
+};
+
 onMounted(() => {
   window.addEventListener('popstate', handlePopState);
   window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+  window.addEventListener(DATA_INVALIDATED_EVENT, handleDataInvalidated);
   document.addEventListener('visibilitychange', handleVisibilityChange);
 
   reminderPollTimer = setInterval(() => {
@@ -458,6 +471,7 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('popstate', handlePopState);
   window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+  window.removeEventListener(DATA_INVALIDATED_EVENT, handleDataInvalidated);
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   if (reminderPollTimer) {
     clearInterval(reminderPollTimer);
