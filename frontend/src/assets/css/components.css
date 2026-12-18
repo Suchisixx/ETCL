@@ -184,24 +184,39 @@
 }
 
 .chip-status.valid,
-.chip-status.con_hieu_luc {
+.chip-status.con_hieu_luc,
+.chip-status.success {
   background: var(--success-bg);
   color: var(--success);
   border: 1px solid var(--success-border);
 }
 
 .chip-status.amended,
-.chip-status.da_sua_doi {
+.chip-status.da_sua_doi,
+.chip-status.warn {
   background: var(--warn-bg);
   color: var(--warn);
   border: 1px solid var(--warn-border);
 }
 
 .chip-status.expired,
-.chip-status.het_hieu_luc {
+.chip-status.het_hieu_luc,
+.chip-status.danger {
   background: var(--red-bg);
   color: var(--red);
   border: 1px solid var(--danger-border);
+}
+
+.chip-status.info {
+  background: var(--info-bg);
+  color: var(--info);
+  border: 1px solid var(--info-border);
+}
+
+.chip-status.muted {
+  background: var(--surface2);
+  color: var(--text2);
+  border: 1px solid var(--border);
 }
 
 /* ── Nút thao tác ── */

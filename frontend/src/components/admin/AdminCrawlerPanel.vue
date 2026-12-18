@@ -8,7 +8,7 @@ defineProps({
   getHistoryActionClass: { type: Function, required: true },
   getHistoryActionLabel: { type: Function, required: true },
 });
-const emit = defineEmits(['trigger-crawl']);
+const emit = defineEmits(['trigger-crawl', 'open-scan-runs']);
 </script>
 
 <template>
@@ -78,17 +78,23 @@ const emit = defineEmits(['trigger-crawl']);
           >
         </div>
 
-        <button
-          type="button"
-          class="btn-primary"
-          :disabled="isCrawling"
-          @click="emit('trigger-crawl')"
-        >
-          <i class="ti" :class="isCrawling ? 'ti-loader' : 'ti-player-play'"></i>
-          <span>{{
-            isCrawling ? 'Đang quét & đồng bộ dữ liệu...' : 'Chạy kiểm tra & cập nhật ngay'
-          }}</span>
-        </button>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+          <button type="button" class="btn-secondary" @click="emit('open-scan-runs')">
+            <i class="ti ti-radar-2"></i>
+            <span>Quản lý lần quét</span>
+          </button>
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="isCrawling"
+            @click="emit('trigger-crawl')"
+          >
+            <i class="ti" :class="isCrawling ? 'ti-loader' : 'ti-player-play'"></i>
+            <span>{{
+              isCrawling ? 'Đang quét & đồng bộ dữ liệu...' : 'Chạy kiểm tra & cập nhật ngay'
+            }}</span>
+          </button>
+        </div>
       </div>
 
       <div

@@ -5,6 +5,7 @@ const defaultDb = require('../config/db');
 const logger = require('../utils/logger');
 const { migrateVietnameseSchema } = require('./vietnamese-schema');
 const { ensureThongBaoPhapLySchema } = require('./thong-bao-phap-ly-schema');
+const { ensureCrawlerScanSchema, recoverStaleRunningScans } = require('./crawler-scan-schema');
 const {
   ensureClassificationSchema,
   ensureQcvnSchema,
@@ -802,6 +803,8 @@ async function ensureRuntimeDatabaseReady({ db = defaultDb, seedIfMissing = true
       await ensureCrawlerSyncSchema(db);
       await ensureComplianceReminderSchema(db);
       await ensureThongBaoPhapLySchema(db);
+      await ensureCrawlerScanSchema(db);
+      await recoverStaleRunningScans(db, { maxAgeMinutes: 30 });
 
       // Chạy migration sau khi khởi tạo tự động cũ đã bổ sung các bảng thực thi.
       const tableKeys = Object.keys(require('./vietnamese-schema').TABLES);
@@ -820,6 +823,8 @@ async function ensureRuntimeDatabaseReady({ db = defaultDb, seedIfMissing = true
       await ensureGisSchema(db);
       await ensureComplianceReminderSchema(db);
       await ensureThongBaoPhapLySchema(db);
+      await ensureCrawlerScanSchema(db);
+      await recoverStaleRunningScans(db, { maxAgeMinutes: 30 });
       // Đảm bảo các tên SQL tương thích vẫn tồn tại ở ranh giới API/tầng truy cập dữ liệu.
       await migrateVietnameseSchema(db);
     }

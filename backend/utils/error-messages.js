@@ -36,6 +36,15 @@ const EXACT_ERROR_MESSAGES = {
   QCVN_PARAMETER_INVALID: 'Cấu trúc danh sách thông số môi trường không hợp lệ.',
   QCVN_PARAMETER_NAME_REQUIRED: 'Mỗi thông số môi trường phải có tên hoặc mã chỉ tiêu.',
   INVALID_THRESHOLD_MIN_VALUE: 'Giá trị ngưỡng công suất tối thiểu phải là số hợp lệ.',
+  RUN_NOT_FOUND: 'Không tìm thấy lịch sử lần quét theo yêu cầu.',
+  RESULT_NOT_FOUND: 'Không tìm thấy bản ghi kết quả trong lần quét này.',
+  REJECT_REASON_REQUIRED: 'Vui lòng nhập lý do từ chối để lưu hồ sơ kiểm duyệt.',
+  ALREADY_REVIEWED: 'Đề xuất này đã được kiểm duyệt trước đó.',
+  VERSION_CONFLICT:
+    'Xung đột phiên bản: dữ liệu văn bản chính thức đã thay đổi sau thời điểm quét. Vui lòng quét lại.',
+  NO_FAILED_ITEMS: 'Lần quét này không có văn bản lỗi để thử lại.',
+  SCAN_STILL_RUNNING: 'Lần quét đang chạy, chưa thể thực hiện thử lại.',
+  RETRY_IN_PROGRESS: 'Đang thực hiện tiến trình thử lại cho lần quét này.',
 };
 
 function toVietnameseErrorMessage(

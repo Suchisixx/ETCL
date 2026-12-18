@@ -175,6 +175,16 @@ const filteredLaws = computed(() => {
             searchQuery.value.toLowerCase().includes('văn bản hợp nhất'))
         )
           matchesType = true;
+        if (
+          l.type === 'qd' &&
+          ('quyet dinh'.includes(term) || searchQuery.value.toLowerCase().includes('quyết định'))
+        )
+          matchesType = true;
+        if (
+          l.type === 'nq' &&
+          ('nghi quyet'.includes(term) || searchQuery.value.toLowerCase().includes('nghị quyết'))
+        )
+          matchesType = true;
 
         return matchesText || matchesType;
       }
@@ -391,6 +401,15 @@ onUnmounted(() => {
         </div>
         <div class="kpi-value">{{ laws.filter((l) => l.type === 'qcvn').length }}</div>
       </div>
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Quyết định &amp; Nghị quyết</span>
+          <div class="kpi-icon"><i class="ti ti-file-certificate"></i></div>
+        </div>
+        <div class="kpi-value">
+          {{ laws.filter((l) => l.type === 'qd' || l.type === 'nq').length }}
+        </div>
+      </div>
     </div>
 
     <!-- Lưu ý áp dụng pháp lý -->
@@ -532,6 +551,22 @@ onUnmounted(() => {
             @click="currentFilter = 'qcvn'"
           >
             QCVN
+          </button>
+          <button
+            type="button"
+            class="filter-btn"
+            :class="{ on: currentFilter === 'qd' }"
+            @click="currentFilter = 'qd'"
+          >
+            Quyết định
+          </button>
+          <button
+            type="button"
+            class="filter-btn"
+            :class="{ on: currentFilter === 'nq' }"
+            @click="currentFilter = 'nq'"
+          >
+            Nghị quyết
           </button>
           <button
             type="button"
@@ -794,3 +829,21 @@ onUnmounted(() => {
     />
   </div>
 </template>
+
+<style scoped>
+.kpi-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+@media (max-width: 1024px) {
+  .kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+</style>

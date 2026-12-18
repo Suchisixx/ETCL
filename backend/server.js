@@ -90,6 +90,7 @@ app.use('/api/crawler', require('./routes/crawler'));
 app.use('/api/dashboard', require('./routes/dashboard'));
 app.use('/api/reminders', require('./routes/reminders'));
 app.use('/api/thong-bao', require('./routes/thong-bao-phap-ly'));
+app.use('/api/gis', require('./routes/gis'));
 
 // Chặn các đường dẫn /api/* không tồn tại, trả về lỗi JSON 404 thay vì rơi về trang HTML
 app.use('/api', (req, res) => {

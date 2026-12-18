@@ -178,6 +178,10 @@ export const ADMIN_EVENT_LABELS = {
   UPDATE_RULE: 'Cập nhật quy tắc phân loại',
   UPDATE_CRAWLER_SETTINGS: 'Cập nhật cấu hình thu thập văn bản tự động',
   TRIGGER_MANUAL_CRAWL: 'Kích hoạt đồng bộ văn bản pháp lý thủ công',
+  REVIEW_CRAWLER_SCAN_RESULT: 'Kiểm duyệt đề xuất từ phiên quét dữ liệu pháp lý',
+  RETRY_CRAWLER_SCAN: 'Thử lại văn bản lỗi từ phiên quét trước',
+  APPROVE_SCAN_PROPOSAL: 'Phê duyệt đề xuất cập nhật từ phiên quét',
+  REJECT_SCAN_PROPOSAL: 'Từ chối đề xuất cập nhật từ phiên quét',
 };
 
 export const AUDIT_SOURCE_LABELS = {
@@ -350,7 +354,116 @@ export const ADMIN_STATUS_LABELS = {
   INACTIVE: 'Ngưng hoạt động',
   SUCCESS: 'Thành công',
   FAILED: 'Thất bại',
+  RUNNING: 'Đang chạy',
+  COMPLETED: 'Hoàn tất',
+  PARTIAL: 'Hoàn tất một phần',
+  CANCELLED: 'Đã hủy',
+  NOT_REQUIRED: 'Không cần duyệt',
 };
+
+export const CRAWLER_SCAN_STATUS_META = {
+  RUNNING: { label: 'Đang chạy', chipClass: 'info' },
+  COMPLETED: { label: 'Hoàn tất', chipClass: 'success' },
+  PARTIAL: { label: 'Hoàn tất một phần', chipClass: 'warn' },
+  FAILED: { label: 'Thất bại', chipClass: 'danger' },
+  CANCELLED: { label: 'Đã hủy', chipClass: 'muted' },
+};
+
+export const CRAWLER_TRIGGER_LABELS = {
+  MANUAL: 'Kích hoạt thủ công',
+  SCHEDULED: 'Theo lịch hệ thống',
+  RETRY: 'Thử lại mục lỗi',
+};
+
+export const CRAWLER_RESULT_TYPE_META = {
+  NEW: { label: 'Văn bản mới', chipClass: 'info' },
+  UNCHANGED: { label: 'Không thay đổi', chipClass: 'muted' },
+  METADATA_CHANGED: { label: 'Thay đổi thông tin', chipClass: 'info' },
+  CONTENT_CHANGED: { label: 'Thay đổi nội dung', chipClass: 'warn' },
+  STATUS_CHANGED: { label: 'Thay đổi hiệu lực', chipClass: 'danger' },
+  FETCH_FAILED: { label: 'Lỗi tải trang', chipClass: 'danger' },
+  PARSE_FAILED: { label: 'Lỗi phân tích', chipClass: 'danger' },
+  SOURCE_MISSING: { label: 'Mất trên danh mục nguồn', chipClass: 'warn' },
+};
+
+export const CRAWLER_REVIEW_STATUS_META = {
+  NOT_REQUIRED: { label: 'Không cần duyệt', chipClass: 'muted' },
+  PENDING_REVIEW: { label: 'Chờ kiểm duyệt', chipClass: 'warn' },
+  APPROVED: { label: 'Đã phê duyệt', chipClass: 'success' },
+  REJECTED: { label: 'Đã từ chối', chipClass: 'danger' },
+};
+
+export const DIFF_CHANGE_TYPE_META = {
+  ADDED: { label: 'Thêm mới', chipClass: 'success' },
+  REMOVED: { label: 'Đã lược bỏ', chipClass: 'danger' },
+  MODIFIED: { label: 'Chỉnh sửa', chipClass: 'warn' },
+  UNCHANGED: { label: 'Giữ nguyên', chipClass: 'muted' },
+};
+
+export const SCAN_LOG_LEVEL_LABELS = {
+  INFO: 'Thông tin',
+  WARN: 'Cảnh báo',
+  ERROR: 'Lỗi',
+};
+
+export const SCAN_LOG_STEP_LABELS = {
+  KHOI_TAO: 'Khởi tạo phiên quét',
+  TAI_DANH_MUC: 'Đối chiếu danh mục cơ sở dữ liệu',
+  PHAN_TICH_SITEMAP: 'Phân tích sơ đồ trang nguồn',
+  CHUAN_BI_THU_LAI: 'Chuẩn bị thử lại văn bản lỗi',
+  FETCH_FAILED: 'Lỗi tải trang nguồn',
+  PARSE_FAILED: 'Lỗi phân tích cấu trúc trang',
+  KET_THUC: 'Tổng kết phiên quét',
+  XU_LY: 'Xử lý tài liệu',
+};
+
+export function getCrawlerScanStatusMeta(code) {
+  return (
+    CRAWLER_SCAN_STATUS_META[String(code || '').toUpperCase()] || {
+      label: 'Chưa xác định',
+      chipClass: 'muted',
+    }
+  );
+}
+
+export function getCrawlerTriggerLabel(code) {
+  return CRAWLER_TRIGGER_LABELS[String(code || '').toUpperCase()] || 'Kích hoạt thủ công';
+}
+
+export function getCrawlerResultTypeMeta(code) {
+  return (
+    CRAWLER_RESULT_TYPE_META[String(code || '').toUpperCase()] || {
+      label: 'Khác',
+      chipClass: 'muted',
+    }
+  );
+}
+
+export function getCrawlerReviewStatusMeta(code) {
+  return (
+    CRAWLER_REVIEW_STATUS_META[String(code || '').toUpperCase()] || {
+      label: 'Không cần duyệt',
+      chipClass: 'muted',
+    }
+  );
+}
+
+export function getDiffChangeTypeMeta(code) {
+  return (
+    DIFF_CHANGE_TYPE_META[String(code || '').toUpperCase()] || {
+      label: 'Giữ nguyên',
+      chipClass: 'muted',
+    }
+  );
+}
+
+export function getScanLogLevelLabel(code) {
+  return SCAN_LOG_LEVEL_LABELS[String(code || '').toUpperCase()] || 'Thông tin';
+}
+
+export function getScanLogStepLabel(code) {
+  return SCAN_LOG_STEP_LABELS[String(code || '').toUpperCase()] || 'Bước xử lý';
+}
 
 export const ADMIN_TARGET_TYPE_LABELS = {
   INDUSTRY: 'Ngành nghề',

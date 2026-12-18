@@ -134,8 +134,12 @@ const diaChiHienThi = ref('');
 const quanHuyen = ref('');
 const phuongXa = ref('');
 const addressSearch = ref('');
+const addressSearchInputRef = ref(null);
 const addressResults = ref([]);
 const isSearchingAddress = ref(false);
+const hasSearchedAddress = ref(false);
+const highlightedResultIndex = ref(-1);
+const pendingSearchLocation = ref(null);
 const locationConfirmed = ref(false);
 const classificationSnapshot = ref(null);
 const activeBaseMap = ref('voyager'); // 'voyager' | 'landuse' | 'satellite'
@@ -152,6 +156,8 @@ const spatialData = ref(null);
 const autoDetectedFlags = ref([]);
 
 let searchTimeout = null;
+let searchAbortController = null;
+let addressSearchSequence = 0;
 let spatialTimeout = null;
 let overpassTimeout = null;
 
@@ -1882,7 +1888,31 @@ const deleteProjectReminder = async (item) => {
   }
 };
 
+const etclAddressResults = computed(() =>
+  addressResults.value.filter((item) => item.source === 'ETCL')
+);
+const osmAddressResults = computed(() =>
+  addressResults.value.filter((item) => item.source === 'OpenStreetMap')
+);
+
 const getAddressCategoryLabel = (item) => {
+  if (item.categoryLabel) {
+    if (item.isIndustrialPark || item.category === 'industrial') {
+      return { text: item.categoryLabel, color: '#7C3AED', bg: '#F3E8FF' };
+    }
+    if (item.category === 'sensitive') {
+      return { text: item.categoryLabel, color: '#B45309', bg: '#FEF3C7' };
+    }
+    if (item.category === 'road') {
+      return { text: item.categoryLabel, color: '#D97706', bg: '#FCF6EC' };
+    }
+    if (item.category === 'admin') {
+      return { text: item.categoryLabel, color: '#286B4F', bg: '#EAF3ED' };
+    }
+    if (item.category === 'facility') {
+      return { text: item.categoryLabel, color: '#2563EB', bg: '#EFF6FF' };
+    }
+  }
   const cls = item.class || item.category || '';
   const type = item.type || '';
   if (cls === 'landuse' && type === 'industrial')
@@ -1897,98 +1927,142 @@ const getAddressCategoryLabel = (item) => {
   return { text: 'Địa điểm', color: '#526158', bg: '#F0F4F1' };
 };
 
+const clearAddressSearch = () => {
+  clearTimeout(searchTimeout);
+  if (searchAbortController) {
+    searchAbortController.abort();
+    searchAbortController = null;
+  }
+  addressSearchSequence++;
+  addressSearch.value = '';
+  addressResults.value = [];
+  addressSearchError.value = '';
+  hasSearchedAddress.value = false;
+  highlightedResultIndex.value = -1;
+  pendingSearchLocation.value = null;
+  if (candidateLayerGroup) candidateLayerGroup.clearLayers();
+};
+
+const handleAddressKeydown = (event) => {
+  if (!addressResults.value.length) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    highlightedResultIndex.value = (highlightedResultIndex.value + 1) % addressResults.value.length;
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    highlightedResultIndex.value =
+      highlightedResultIndex.value <= 0
+        ? addressResults.value.length - 1
+        : highlightedResultIndex.value - 1;
+  } else if (event.key === 'Enter' && highlightedResultIndex.value >= 0) {
+    event.preventDefault();
+    const chosen = addressResults.value[highlightedResultIndex.value];
+    if (chosen) selectAddressResult(chosen);
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    addressResults.value = [];
+    hasSearchedAddress.value = false;
+    highlightedResultIndex.value = -1;
+  }
+};
+
 /**
- * Tìm kiếm địa chỉ cụ thể có lọc theo Tỉnh/Phường đã chọn + Hiển thị các điểm/vùng ứng viên trên Bản đồ
+ * Tìm kiếm địa chỉ / KCN qua backend proxy (ưu tiên dữ liệu nội bộ ETCL, dự phòng Photon OpenStreetMap)
  */
 const searchAddress = () => {
   clearTimeout(searchTimeout);
+  if (searchAbortController) {
+    searchAbortController.abort();
+    searchAbortController = null;
+  }
   addressSearchError.value = '';
-  if (!addressSearch.value || addressSearch.value.trim().length < 2) {
+  highlightedResultIndex.value = -1;
+  const rawKeyword = String(addressSearch.value || '').trim();
+  if (rawKeyword.length < 3) {
     addressResults.value = [];
+    hasSearchedAddress.value = false;
+    isSearchingAddress.value = false;
     if (candidateLayerGroup) candidateLayerGroup.clearLayers();
     return;
   }
 
+  const requestSeq = ++addressSearchSequence;
   searchTimeout = setTimeout(async () => {
+    const controller = new AbortController();
+    searchAbortController = controller;
     isSearchingAddress.value = true;
     try {
-      const rawKeyword = addressSearch.value.trim();
       const provObj = (divisions.value || []).find(
         (p) => String(p.code) === String(selectedProvince.value)
       );
       const provName = provObj ? provObj.name : tinh.value;
       const wardName = phuongXa.value;
 
-      // 1. Lọc nhanh các KCN nội bộ khớp từ khóa và Tỉnh/TP
-      const localMatches = [];
-      if (gisStaticLayers?.industrialParks) {
-        const cleanQ = normalizeString(rawKeyword);
-        for (const kcnItem of gisStaticLayers.industrialParks) {
-          const matchText = normalizeString(kcnItem.name + ' ' + kcnItem.province).includes(cleanQ);
-          const matchProv =
-            !provName ||
-            normalizeString(kcnItem.province).includes(normalizeString(tinh.value || provName));
-          if (matchText && matchProv) {
-            localMatches.push({
-              display_name: `${kcnItem.name}, ${kcnItem.province}`,
-              lat: String(kcnItem.lat),
-              lon: String(kcnItem.lng),
-              class: 'landuse',
-              type: 'industrial',
-              isLocalKcn: true,
-              radiusKm: kcnItem.radiusKm,
-            });
-          }
+      const params = new URLSearchParams({
+        q: rawKeyword,
+        limit: '7',
+      });
+      if (provName) params.set('province', provName);
+      if (wardName) params.set('ward', wardName);
+
+      if (mapInstance) {
+        const center = mapInstance.getCenter();
+        if (center && Number.isFinite(center.lat) && Number.isFinite(center.lng)) {
+          params.set('lat', String(center.lat.toFixed(5)));
+          params.set('lng', String(center.lng.toFixed(5)));
         }
+      } else if (
+        Number.isFinite(Number(latitude.value)) &&
+        Number.isFinite(Number(longitude.value))
+      ) {
+        params.set('lat', String(Number(latitude.value).toFixed(5)));
+        params.set('lng', String(Number(longitude.value).toFixed(5)));
       }
 
-      // 2. Truy vấn Nominatim ưu tiên trong phạm vi Phường/Xã + Tỉnh/TP đã chọn
-      let scopedQuery = rawKeyword;
-      if (wardName && !normalizeString(rawKeyword).includes(normalizeString(wardName))) {
-        scopedQuery += `, ${wardName}`;
-      }
-      if (provName && !normalizeString(rawKeyword).includes(normalizeString(provName))) {
-        scopedQuery += `, ${provName}`;
-      }
-
-      let url = `${NOMINATIM_URL}/search?q=${encodeURIComponent(scopedQuery)}&format=jsonv2&countrycodes=vn&limit=6&addressdetails=1&polygon_geojson=1&polygon_threshold=0.0005&accept-language=vi`;
       if (currentViewbox.value && currentViewbox.value.length === 4) {
         const [west, north, east, south] = currentViewbox.value;
-        url += `&viewbox=${west},${north},${east},${south}`;
+        params.set('bbox', `${west},${south},${east},${north}`);
       }
 
-      const res = await fetch(url);
+      const res = await apiFetch(`${API.GIS_GEOCODE_SEARCH}?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      if (requestSeq !== addressSearchSequence) return;
 
-      let nominatimList = [];
-      if (res.ok) {
-        nominatimList = await res.json();
+      const payload = await res.json().catch(() => ({}));
+      if (requestSeq !== addressSearchSequence) return;
+
+      if (!res.ok) {
+        addressSearchError.value =
+          payload.error ||
+          'Không thể tìm kiếm địa điểm lúc này. Vui lòng chọn trực tiếp trên bản đồ.';
+        addressResults.value = [];
+        hasSearchedAddress.value = false;
+        return;
       }
 
-      // Nếu truy vấn ghép Phường/Xã quá chặt không có kết quả, tìm lại trong phạm vi Tỉnh/TP
-      if (nominatimList.length === 0 && wardName && provName) {
-        const cleanProv = provName.replace(/^(Thành phố|Tỉnh)\s+/i, '');
-        const fallbackQuery = `${rawKeyword}, ${cleanProv}, Việt Nam`;
-        const res2 = await fetch(
-          `${NOMINATIM_URL}/search?q=${encodeURIComponent(fallbackQuery)}&format=jsonv2&countrycodes=vn&limit=6&addressdetails=1&polygon_geojson=1&polygon_threshold=0.0005&accept-language=vi`
-        );
-        if (res2.ok) {
-          nominatimList = await res2.json();
-        }
+      const list = Array.isArray(payload.results) ? payload.results : [];
+      addressResults.value = list;
+      hasSearchedAddress.value = true;
+
+      if (payload?.meta?.externalDegraded && list.length === 0) {
+        addressSearchError.value =
+          'Dịch vụ bản đồ bên ngoài tạm thời không phản hồi. Bạn vẫn có thể chọn vị trí trực tiếp trên bản đồ.';
       }
 
-      const merged = [...localMatches, ...nominatimList].slice(0, 7);
-      addressResults.value = merged;
-
-      // Vẽ các ứng viên tìm thấy (Marker đánh số 1..N + Vùng Polygon nếu có) trực tiếp lên bản đồ để người dùng chọn!
-      renderAddressCandidatesOnMap(merged);
+      renderAddressCandidatesOnMap(list);
     } catch (err) {
-      logger.error('Lỗi tìm kiếm địa chỉ:', err);
+      if (err && err.name === 'AbortError') return;
+      if (requestSeq !== addressSearchSequence) return;
+      logger.error('Lỗi tìm kiếm địa điểm GIS:', err);
       addressSearchError.value =
-        'Không thể tìm kiếm địa chỉ trực tuyến lúc này. Vui lòng chọn trực tiếp trên bản đồ.';
+        'Không thể tìm kiếm địa điểm trực tuyến lúc này. Vui lòng chọn trực tiếp trên bản đồ.';
     } finally {
-      isSearchingAddress.value = false;
+      if (requestSeq === addressSearchSequence) {
+        isSearchingAddress.value = false;
+      }
     }
-  }, 550);
+  }, 500);
 };
 
 const renderAddressCandidatesOnMap = (candidates) => {
@@ -1999,43 +2073,12 @@ const renderAddressCandidatesOnMap = (candidates) => {
   const boundsPoints = [];
 
   candidates.forEach((item, idx) => {
-    const lat = parseFloat(item.lat);
-    const lng = parseFloat(item.lon);
-    if (isNaN(lat) || isNaN(lng)) return;
+    const lat = Number(item.lat ?? item.latitude);
+    const lng = Number(item.lng ?? item.lon ?? item.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
     boundsPoints.push([lat, lng]);
 
-    // Nếu ứng viên có Polygon ranh giới (khu đất, KCN, khu dân cư, đường) thì vẽ vùng nổi bật
-    if (item.geojson && (item.geojson.type === 'Polygon' || item.geojson.type === 'MultiPolygon')) {
-      const geoLayer = window.L.geoJSON(item.geojson, {
-        style: {
-          color: '#2563EB',
-          weight: 2,
-          dashArray: '4, 3',
-          fillColor: '#60A5FA',
-          fillOpacity: 0.22,
-        },
-      });
-      geoLayer.on('click', (ev) => {
-        window.L.DomEvent.stopPropagation(ev);
-        selectAddressResult(item);
-      });
-      candidateLayerGroup.addLayer(geoLayer);
-    } else if (item.isLocalKcn && item.radiusKm) {
-      const kcnCircle = window.L.circle([lat, lng], {
-        radius: item.radiusKm * 1000,
-        color: '#7C3AED',
-        weight: 2,
-        fillColor: '#8B5CF6',
-        fillOpacity: 0.25,
-      });
-      kcnCircle.on('click', (ev) => {
-        window.L.DomEvent.stopPropagation(ev);
-        selectAddressResult(item);
-      });
-      candidateLayerGroup.addLayer(kcnCircle);
-    }
-
-    // Vẽ ghim ứng viên đánh số 1, 2, 3...
+    // Chỉ vẽ ghim đánh số ứng viên trên bản đồ, tuyệt đối không tự tạo polygon KCN giả từ 1 tọa độ
     const numIcon = window.L.divIcon({
       className: 'candidate-num-pin',
       html: `<div class="candidate-badge">${idx + 1}</div>`,
@@ -2044,7 +2087,7 @@ const renderAddressCandidatesOnMap = (candidates) => {
     });
     const candMarker = window.L.marker([lat, lng], { icon: numIcon });
     candMarker.bindTooltip(
-      `<strong>#${idx + 1}:</strong> ${item.display_name}<br/><span>Click để chọn vị trí này</span>`,
+      `<strong>#${idx + 1}:</strong> ${item.name || item.displayName}<br/><span>${item.source || 'ETCL'} · Bấm để chọn vị trí</span>`,
       {
         direction: 'top',
         offset: [0, -10],
@@ -2065,17 +2108,41 @@ const renderAddressCandidatesOnMap = (candidates) => {
   }
 };
 
+const confirmPendingSearchLocation = () => {
+  if (!pendingSearchLocation.value) return;
+  pendingSearchLocation.value = null;
+  if (candidateLayerGroup) {
+    candidateLayerGroup.clearLayers();
+  }
+};
+
+const reselectSearchLocation = () => {
+  pendingSearchLocation.value = null;
+  if (candidateLayerGroup) {
+    candidateLayerGroup.clearLayers();
+  }
+  addressSearchInputRef.value?.focus();
+};
+
 const selectAddressResult = (item) => {
-  const lat = parseFloat(item.lat);
-  const lng = parseFloat(item.lon);
+  const lat = Number(item?.lat ?? item?.latitude);
+  const lng = Number(item?.lng ?? item?.lon ?? item?.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    addressSearchError.value = 'Kết quả được chọn không có tọa độ hợp lệ.';
+    return;
+  }
+
   addressResults.value = [];
-  addressSearch.value = item.display_name;
-  diaChiHienThi.value = '';
+  hasSearchedAddress.value = false;
+  highlightedResultIndex.value = -1;
+  addressSearch.value = item.displayName || item.name || '';
+  diaChiHienThi.value = item.displayName || item.address || item.name || '';
 
   if (
+    item.isIndustrialPark ||
     item.isLocalKcn ||
-    item.type === 'industrial' ||
-    normalizeString(item.display_name).includes('khu cong nghiep')
+    item.category === 'industrial' ||
+    normalizeString(item.displayName || item.name || '').includes('khu cong nghiep')
   ) {
     kcn.value = true;
     if (!autoDetectedFlags.value.includes('kcn')) {
@@ -2083,30 +2150,7 @@ const selectAddressResult = (item) => {
     }
   }
 
-  if (candidateLayerGroup) {
-    candidateLayerGroup.clearLayers();
-  }
-
-  // Nếu địa chỉ được chọn có ranh giới Polygon (ví dụ KCN, Khu dân cư, Phường/Xã), giữ lại ranh giới đó trên bản đồ
-  if (
-    boundaryLayerGroup &&
-    item.geojson &&
-    (item.geojson.type === 'Polygon' || item.geojson.type === 'MultiPolygon')
-  ) {
-    boundaryLayerGroup.clearLayers();
-    const polyLayer = window.L.geoJSON(item.geojson, {
-      style: {
-        color: '#286B4F',
-        weight: 2.2,
-        dashArray: '6, 4',
-        fillColor: '#286B4F',
-        fillOpacity: 0.08,
-      },
-    });
-    boundaryLayerGroup.addLayer(polyLayer);
-  }
-
-  setCoordinatesAndAnalyze(lat, lng, true);
+  setCoordinatesAndAnalyze(lat, lng, false);
 
   initialLocation.value = {
     province: tinh.value || '',
@@ -2119,7 +2163,34 @@ const selectAddressResult = (item) => {
   };
   locationMismatchWarning.value = null;
 
-  if (mapInstance) {
+  pendingSearchLocation.value = {
+    name: item.name || item.displayName,
+    address: item.address || item.displayName || '',
+    source: item.source || 'ETCL',
+    lat,
+    lng,
+  };
+
+  if (mapInstance && window.L && candidateLayerGroup) {
+    candidateLayerGroup.clearLayers();
+    const tempIcon = window.L.divIcon({
+      className: 'candidate-num-pin',
+      html: `<div class="candidate-badge" style="background:#2563EB;">★</div>`,
+      iconSize: [24, 24],
+      iconAnchor: [12, 12],
+    });
+    const tempMarker = window.L.marker([lat, lng], { icon: tempIcon });
+    tempMarker.bindPopup(
+      `<div style="font-size:12.5px;line-height:1.45;min-width:190px;">
+        <strong>${item.name || item.displayName}</strong><br/>
+        <span style="color:#526158;">${item.address || ''}</span><br/>
+        <span style="color:#89958d;font-size:11px;">Nguồn: ${item.source || 'ETCL'} · ${lat.toFixed(5)}, ${lng.toFixed(5)}</span>
+      </div>`
+    );
+    candidateLayerGroup.addLayer(tempMarker);
+    mapInstance.flyTo([lat, lng], 15, { duration: 0.9 });
+    tempMarker.openPopup();
+  } else if (mapInstance) {
     mapInstance.flyTo([lat, lng], 15, { duration: 0.9 });
   }
 };
@@ -2665,65 +2736,196 @@ onUnmounted(() => {
             <div class="search-input-wrap">
               <i class="ti ti-search search-left-icon"></i>
               <input
+                ref="addressSearchInputRef"
                 v-model="addressSearch"
                 type="text"
-                placeholder="Gõ tên đường, cơ sở sản xuất hoặc KCN để tìm..."
+                placeholder="Gõ tên địa điểm, địa chỉ, cơ sở sản xuất hoặc KCN để tìm..."
                 style="padding-left: 34px; padding-right: 34px"
+                aria-label="Tìm nhanh địa điểm, khu công nghiệp hoặc cơ sở sản xuất"
                 @input="searchAddress"
+                @keydown="handleAddressKeydown"
               />
               <button
                 v-if="addressSearch"
                 type="button"
                 class="search-clear-btn"
                 title="Xóa tìm kiếm"
-                @click="
-                  addressSearch = '';
-                  addressResults = [];
-                  addressSearchError = '';
-                  if (candidateLayerGroup) candidateLayerGroup.clearLayers();
-                "
+                @click="clearAddressSearch"
               >
                 <i class="ti ti-x"></i>
               </button>
             </div>
             <div
               v-if="isSearchingAddress"
-              style="font-size: 11.5px; color: var(--text3); margin-top: 4px"
+              style="
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                font-size: 11.5px;
+                color: var(--accent);
+                margin-top: 5px;
+              "
             >
-              Đang tìm kiếm địa điểm...
+              <i class="ti ti-loader-2"></i>
+              <span>Đang tìm kiếm địa điểm...</span>
             </div>
             <div v-if="addressSearchError" class="field-error" style="margin-top: 4px">
               {{ addressSearchError }}
             </div>
 
-            <!-- Danh sách kết quả lọc địa chỉ/vùng đồng bộ với ghim số 1..N trên bản đồ -->
+            <!-- Trạng thái không tìm thấy kết quả -->
+            <div
+              v-if="
+                hasSearchedAddress &&
+                !isSearchingAddress &&
+                !addressSearchError &&
+                addressResults.length === 0
+              "
+              style="
+                margin-top: 6px;
+                padding: 9px 12px;
+                font-size: 12px;
+                color: var(--text2);
+                background: var(--surface2);
+                border: 1px solid var(--border);
+                border-radius: var(--radius);
+              "
+            >
+              Không tìm thấy địa điểm phù hợp. Bạn có thể thử từ khóa khác hoặc chọn trực tiếp trên
+              bản đồ.
+            </div>
+
+            <!-- Xác nhận vị trí tạm thời từ kết quả tìm kiếm -->
+            <div
+              v-if="pendingSearchLocation"
+              style="
+                margin-top: 6px;
+                padding: 8px 12px;
+                font-size: 12px;
+                background: var(--info-bg);
+                border: 1px solid var(--info-border);
+                border-radius: var(--radius);
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                flex-wrap: wrap;
+              "
+            >
+              <div style="min-width: 0; flex: 1">
+                <strong>Vị trí tạm thời:</strong> {{ pendingSearchLocation.name }}
+                <span style="color: var(--text2)">
+                  ({{ pendingSearchLocation.lat.toFixed(5) }},
+                  {{ pendingSearchLocation.lng.toFixed(5) }} · {{ pendingSearchLocation.source }})
+                </span>
+              </div>
+              <div style="display: flex; gap: 6px">
+                <button
+                  type="button"
+                  class="btn-primary btn-sm"
+                  style="height: 26px; padding: 0 10px; font-size: 11.5px"
+                  @click="confirmPendingSearchLocation"
+                >
+                  Xác nhận vị trí
+                </button>
+                <button
+                  type="button"
+                  class="btn-secondary btn-sm"
+                  style="height: 26px; padding: 0 10px; font-size: 11.5px"
+                  @click="reselectSearchLocation"
+                >
+                  Chọn lại
+                </button>
+              </div>
+            </div>
+
+            <!-- Danh sách kết quả phân nhóm (ETCL & OpenStreetMap) đồng bộ với ghim số 1..N -->
             <div v-if="addressResults.length" class="gis-search-dropdown">
               <div class="dropdown-hint">
                 <i class="ti ti-bulb"></i>
                 <span
-                  >Chọn từ danh sách hoặc bấm trực tiếp vào số <strong>#1, #2...</strong> trên bản
-                  đồ</span
+                  >Chọn từ danh sách (hoặc phím mũi tên / Enter) hoặc bấm số
+                  <strong>#1, #2...</strong> trên bản đồ</span
                 >
               </div>
+
+              <div v-if="etclAddressResults.length" class="gis-search-group-label">
+                Kết quả từ dữ liệu ETCL
+              </div>
               <div
-                v-for="(item, i) in addressResults"
-                :key="i"
+                v-for="item in etclAddressResults"
+                :key="item.id"
                 class="gis-search-item"
+                :class="{
+                  'gis-search-item--active':
+                    highlightedResultIndex === addressResults.indexOf(item),
+                }"
                 @click="selectAddressResult(item)"
               >
-                <span class="cand-num">{{ i + 1 }}</span>
+                <span class="cand-num">{{ addressResults.indexOf(item) + 1 }}</span>
                 <div style="flex: 1; min-width: 0">
-                  <div class="cand-title">{{ item.display_name }}</div>
+                  <div class="cand-title">{{ item.name }}</div>
+                  <div class="cand-sub">
+                    {{ item.address }} · {{ item.lat.toFixed(5) }}, {{ item.lng.toFixed(5) }}
+                  </div>
                 </div>
-                <span
-                  class="cand-type-badge"
-                  :style="{
-                    color: getAddressCategoryLabel(item).color,
-                    backgroundColor: getAddressCategoryLabel(item).bg,
-                  }"
+                <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 3px">
+                  <span
+                    class="cand-type-badge"
+                    :style="{
+                      color: getAddressCategoryLabel(item).color,
+                      backgroundColor: getAddressCategoryLabel(item).bg,
+                    }"
+                  >
+                    {{ getAddressCategoryLabel(item).text }}
+                  </span>
+                  <span class="cand-source-tag">ETCL</span>
+                </div>
+              </div>
+
+              <div v-if="osmAddressResults.length" class="gis-search-group-label">
+                Kết quả từ OpenStreetMap
+              </div>
+              <div
+                v-for="item in osmAddressResults"
+                :key="item.id"
+                class="gis-search-item"
+                :class="{
+                  'gis-search-item--active':
+                    highlightedResultIndex === addressResults.indexOf(item),
+                }"
+                @click="selectAddressResult(item)"
+              >
+                <span class="cand-num">{{ addressResults.indexOf(item) + 1 }}</span>
+                <div style="flex: 1; min-width: 0">
+                  <div class="cand-title">{{ item.name }}</div>
+                  <div class="cand-sub">
+                    {{ item.address }} · {{ item.lat.toFixed(5) }}, {{ item.lng.toFixed(5) }}
+                  </div>
+                </div>
+                <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 3px">
+                  <span
+                    class="cand-type-badge"
+                    :style="{
+                      color: getAddressCategoryLabel(item).color,
+                      backgroundColor: getAddressCategoryLabel(item).bg,
+                    }"
+                  >
+                    {{ getAddressCategoryLabel(item).text }}
+                  </span>
+                  <span class="cand-source-tag">OpenStreetMap</span>
+                </div>
+              </div>
+
+              <div v-if="osmAddressResults.length" class="gis-search-attribution">
+                <span>Dữ liệu bản đồ: </span>
+                <a
+                  href="https://www.openstreetmap.org/copyright"
+                  target="_blank"
+                  rel="noopener noreferrer"
                 >
-                  {{ getAddressCategoryLabel(item).text }}
-                </span>
+                  © OpenStreetMap contributors
+                </a>
               </div>
             </div>
           </div>
@@ -5023,8 +5225,49 @@ onUnmounted(() => {
   border-bottom: none;
 }
 
-.gis-search-item:hover {
+.gis-search-item:hover,
+.gis-search-item--active {
   background: var(--accent2);
+}
+
+.gis-search-group-label {
+  padding: 5px 12px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text2);
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.cand-sub {
+  font-size: 11px;
+  color: var(--text3);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cand-source-tag {
+  font-size: 10px;
+  color: var(--text3);
+  font-weight: 600;
+}
+
+.gis-search-attribution {
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--text3);
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  text-align: right;
+}
+
+.gis-search-attribution a {
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 .cand-num {

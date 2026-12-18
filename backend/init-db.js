@@ -361,6 +361,10 @@ async function initDatabase() {
     await ensureThongBaoPhapLySchema(targetClient);
     console.log('✔ Bảng "thong_bao_phap_ly" và "trang_thai_thong_bao_nguoi_dung" đã sẵn sàng.');
 
+    const { ensureCrawlerScanSchema } = require('./services/crawler-scan-schema');
+    await ensureCrawlerScanSchema(targetClient);
+    console.log('✔ Bảng "lich_su_lan_quet" và "ket_qua_lan_quet" đã sẵn sàng.');
+
     // 3. Tạo tài khoản mẫu (chỉ áp dụng ở môi trường phát triển/kiểm thử; production dùng biến môi trường khởi tạo an toàn)
     const isProduction = process.env.NODE_ENV === 'production';
     if (isProduction) {

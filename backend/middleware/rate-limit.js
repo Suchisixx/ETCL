@@ -17,6 +17,22 @@ function createLoginRateLimiter(options = {}) {
   });
 }
 
+const GEOCODE_RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 phút
+const GEOCODE_RATE_LIMIT_MAX = 30; // tối đa 30 truy vấn / phút / IP
+
+function createGeocodeRateLimiter(options = {}) {
+  return rateLimit({
+    windowMs: options.windowMs ?? GEOCODE_RATE_LIMIT_WINDOW_MS,
+    limit: options.limit ?? GEOCODE_RATE_LIMIT_MAX,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: options.skip ?? (() => process.env.NODE_ENV === 'test'),
+    message: {
+      error: 'Bạn đang tìm kiếm địa điểm quá nhanh. Vui lòng thử lại sau ít phút.',
+    },
+  });
+}
+
 function resolveTrustProxy(rawValue = process.env.TRUST_PROXY) {
   if (rawValue === undefined || rawValue === null) return undefined;
   const normalized = String(rawValue).trim();
@@ -35,6 +51,9 @@ function resolveTrustProxy(rawValue = process.env.TRUST_PROXY) {
 module.exports = {
   LOGIN_RATE_LIMIT_WINDOW_MS,
   LOGIN_RATE_LIMIT_MAX,
+  GEOCODE_RATE_LIMIT_WINDOW_MS,
+  GEOCODE_RATE_LIMIT_MAX,
   createLoginRateLimiter,
+  createGeocodeRateLimiter,
   resolveTrustProxy,
 };

@@ -26,6 +26,7 @@ import AdminUsersPanel from './admin/AdminUsersPanel.vue';
 import AdminProjectsPanel from './admin/AdminProjectsPanel.vue';
 import AdminLawsPanel from './admin/AdminLawsPanel.vue';
 import AdminCrawlerPanel from './admin/AdminCrawlerPanel.vue';
+import AdminScanRunsPanel from './admin/AdminScanRunsPanel.vue';
 import AdminRulesModerationPanel from './admin/AdminRulesModerationPanel.vue';
 import AdminAuditPanel from './admin/AdminAuditPanel.vue';
 
@@ -136,6 +137,8 @@ const sensitiveSubmitting = ref(false);
 const sensitiveModalError = ref('');
 
 // Trạng thái đồng bộ dữ liệu pháp lý (Web Crawler)
+const scanRunsPanelRef = ref(null);
+const showScanRunsView = ref(false);
 const crawlHistory = ref([]);
 const isCrawling = ref(false);
 const crawlerMessage = ref('');
@@ -436,6 +439,9 @@ const triggerCrawlNow = async () => {
       lastCrawlStats.value = data.stats || data;
       await fetchCrawlHistory();
       await fetchLaws();
+      if (scanRunsPanelRef.value && typeof scanRunsPanelRef.value.refreshAll === 'function') {
+        await scanRunsPanelRef.value.refreshAll(1);
+      }
     } else {
       crawlerMessage.value = data.error || 'Quá trình quét cập nhật gặp lỗi.';
       crawlerStatusType.value = 'error';
@@ -482,6 +488,7 @@ const switchSubpage = (subpage) => {
   else if (subpage === 'rules') {
     fetchRuleVerificationCenter();
   } else if (subpage === 'crawler') {
+    showScanRunsView.value = false;
     fetchCrawlerSettings();
     fetchCrawlHistory();
   } else if (subpage === 'audit') {
@@ -911,6 +918,9 @@ watch(
     if (sub && ['users', 'projects', 'laws', 'rules', 'crawler', 'audit'].includes(sub)) {
       switchSubpage(sub);
       emit('subpage-applied');
+    } else if (sub === 'scan-runs') {
+      switchSubpage('crawler');
+      emit('subpage-applied');
     }
   }
 );
@@ -924,6 +934,9 @@ onMounted(() => {
     ['users', 'projects', 'laws', 'rules', 'crawler', 'audit'].includes(props.initialSubpage)
   ) {
     switchSubpage(props.initialSubpage);
+    emit('subpage-applied');
+  } else if (props.initialSubpage === 'scan-runs') {
+    switchSubpage('crawler');
     emit('subpage-applied');
   }
 });
@@ -1072,17 +1085,35 @@ onMounted(() => {
         @update:law-page-size="lawPageSize = $event"
       />
 
-      <AdminCrawlerPanel
-        v-if="currentSubpage === 'crawler'"
-        :is-crawling="isCrawling"
-        :crawler-message="crawlerMessage"
-        :crawler-status-type="crawlerStatusType"
-        :last-crawl-stats="lastCrawlStats"
-        :crawl-history="crawlHistory"
-        :get-history-action-class="getHistoryActionClass"
-        :get-history-action-label="getHistoryActionLabel"
-        @trigger-crawl="triggerCrawlNow"
-      />
+      <div v-if="currentSubpage === 'crawler'" class="crawler-sync-layout">
+        <!-- Khu vực A: Đồng bộ dữ liệu pháp lý -->
+        <AdminCrawlerPanel
+          v-if="!showScanRunsView"
+          :is-crawling="isCrawling"
+          :crawler-message="crawlerMessage"
+          :crawler-status-type="crawlerStatusType"
+          :last-crawl-stats="lastCrawlStats"
+          :crawl-history="crawlHistory"
+          :get-history-action-class="getHistoryActionClass"
+          :get-history-action-label="getHistoryActionLabel"
+          @trigger-crawl="triggerCrawlNow"
+          @open-scan-runs="showScanRunsView = true"
+        />
+
+        <!-- Khu vực B: Quản lý lần quét (chỉ hiển thị khi bấm nút Quản lý lần quét) -->
+        <AdminScanRunsPanel
+          v-else
+          ref="scanRunsPanelRef"
+          :embedded="true"
+          @back="showScanRunsView = false"
+          @scan-completed="
+            () => {
+              fetchCrawlHistory();
+              fetchLaws();
+            }
+          "
+        />
+      </div>
 
       <AdminRulesModerationPanel
         v-if="currentSubpage === 'rules'"

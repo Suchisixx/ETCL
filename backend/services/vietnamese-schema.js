@@ -1,5 +1,7 @@
 // Định nghĩa ánh xạ 21 bảng vật lý tiếng Việt (chuẩn khóa ma_*), cột tương ứng và hàm di cư tạo lớp VIEW tương thích SQL cho 19 bảng cũ.
 
+const { ensureCrawlerScanSchema } = require('./crawler-scan-schema');
+
 const TABLES = {
   users: {
     table: 'nguoi_dung',
@@ -534,6 +536,8 @@ async function migrateVietnameseSchema(db) {
         );
       }
     }
+
+    await ensureCrawlerScanSchema(client);
 
     await client.query('COMMIT');
     return { ok: true, tablesRenamed: Object.keys(TABLES).length };

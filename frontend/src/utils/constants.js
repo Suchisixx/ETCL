@@ -27,6 +27,7 @@ export const API = {
   CLASSIFY_PROVINCE_BOUNDARIES: '/api/classification/administrative-units/provinces/boundaries',
   CLASSIFY_ADMIN_LOCATE: '/api/classification/administrative-units/locate',
   CLASSIFY_ADMIN_WMS: '/api/classification/admin-wms',
+  GIS_GEOCODE_SEARCH: '/api/gis/geocode/search',
   ADMIN_USERS: '/api/admin/users',
   ADMIN_PROJECTS: '/api/admin/projects',
   ADMIN_MODERATION_OVERVIEW: '/api/admin/rules/moderation-overview',
@@ -45,6 +46,8 @@ export const API = {
   CRAWLER_SETTINGS: '/api/crawler/settings',
   CRAWLER_RUN: '/api/crawler/run',
   CRAWLER_HISTORY: '/api/crawler/history',
+  CRAWLER_STATISTICS: '/api/crawler/statistics',
+  CRAWLER_RUNS: '/api/crawler/runs',
   PROJECTS_SEARCH: '/api/projects/search',
   QCVN_SAMPLE_BY_ID: '/api/qcvns/samples', // nối thêm /:id khi gọi API
   DASHBOARD_STATS: '/api/dashboard/stats',
@@ -61,6 +64,14 @@ export const projectSensitiveVerification = (id) => `/api/projects/${id}/sensiti
 export const projectRemindersSync = (id) => `/api/reminders/projects/${id}/sync`;
 export const reminderComplete = (id) => `/api/reminders/${id}/complete`;
 export const reminderById = (id) => `/api/reminders/${id}`;
+export const crawlerRunDetail = (id) => `/api/crawler/runs/${id}`;
+export const crawlerRunResults = (id) => `/api/crawler/runs/${id}/results`;
+export const crawlerRunResultDetail = (runId, resultId) =>
+  `/api/crawler/runs/${runId}/results/${resultId}`;
+export const crawlerRunResultReview = (runId, resultId) =>
+  `/api/crawler/runs/${runId}/results/${resultId}/review`;
+export const crawlerRunLogs = (id) => `/api/crawler/runs/${id}/logs`;
+export const crawlerRunRetry = (id) => `/api/crawler/runs/${id}/retry`;
 
 export const REMINDER_ALERT_META = {
   qua_han: {

@@ -799,3 +799,207 @@ test('Tích hợp PostGIS (T2): Kiểm tra giao cắt ST_Intersects và ST_DWith
     );
   }
 });
+
+test('Tích hợp PostgreSQL (Phương án C): Quản lý lần quét lich_su_lan_quet / ket_qua_lan_quet, chạy 2 lần liên tiếp và kiểm duyệt chống xung đột', async () => {
+  const { runCrawler } = require('../utils/crawler');
+  const {
+    listScanRuns,
+    listScanRunResults,
+    getScanResultDetail,
+    reviewScanResult,
+    retryFailedScanResults,
+  } = require('../services/crawler-scan-service');
+
+  const testVerifiedLawId = 'nd_scan_pg_verified_2026';
+  const testNewLawSlug = 'thong-tu-995-2026-tt-bnnmt';
+  const testNewLawId = 'tt_995_2026';
+
+  // Dọn sạch dấu vết kiểm thử cũ (chỉ trên etc_legalhub_test)
+  await pgPool.query(
+    `DELETE FROM ket_qua_lan_quet WHERE url_nguon LIKE '%scan-pg-test%' OR so_hieu IN ('994/2026/NĐ-CP', '995/2026/TT-BNNMT')`
+  );
+  await pgPool.query(
+    `DELETE FROM lich_su_lan_quet WHERE nguon_du_lieu = 'luatmoitruong.vn/scan-pg-test'`
+  );
+  await pgPool.query(
+    `DELETE FROM laws WHERE id IN ($1, $2, 'qd_996_2026_scan_pg_test', 'qd_996_2026_qd_ttg_scan_pg_test') OR link LIKE '%scan-pg-test%'`,
+    [testVerifiedLawId, testNewLawId]
+  );
+
+  // Khởi tạo 1 văn bản đã xác minh (da_xac_minh) trong PostgreSQL thật
+  await pgPool.query(
+    `INSERT INTO laws (
+       id, type, year, sort_date, so, ten, hieuluc, status, mo_ta, dieu_khoang,
+       link, last_crawled_mod, issuing_agency, detection_source, verification_status
+     )
+     VALUES (
+       $1, 'nd', 2026, '2026-01-15', '994/2026/NĐ-CP',
+       'Nghị định 994/2026/NĐ-CP bản chính thức đã xác minh',
+       'Đang có hiệu lực', 'con_hieu_luc', 'Bản chuẩn PG',
+       $2::jsonb,
+       'https://www.luatmoitruong.vn/nghi-dinh-994-2026-nd-cp',
+       '2026-01-15', 'Chính phủ', 'manual', 'da_xac_minh'
+     )`,
+    [
+      testVerifiedLawId,
+      JSON.stringify([
+        { tieu_de: 'Điều 1. Quy định gốc', noi_dung: 'Nội dung đã xác minh trong PostgreSQL.' },
+      ]),
+    ]
+  );
+
+  let failBrokenUrl = true;
+  const sitemapXml = `
+    <urlset>
+      <url><loc>https://www.luatmoitruong.vn/nghi-dinh-994-2026-nd-cp</loc><lastmod>2026-09-01</lastmod></url>
+      <url><loc>https://www.luatmoitruong.vn/${testNewLawSlug}</loc><lastmod>2026-09-02</lastmod></url>
+      <url><loc>https://www.luatmoitruong.vn/quyet-dinh-996-2026-qd-ttg-scan-pg-test</loc><lastmod>2026-09-03</lastmod></url>
+    </urlset>
+  `;
+
+  const pgMockFetch = async (url) => {
+    if (url.includes('sitemap-pages.xml')) {
+      return { ok: true, status: 200, text: async () => sitemapXml };
+    }
+    if (url.includes('nghi-dinh-994-2026-nd-cp')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          `<html><head><title>Nghị định 994/2026/NĐ-CP bản chính thức đã xác minh (Bổ sung Phụ lục)</title></head><body><main>Điều 1. Quy định gốc\nNội dung Điều 1 đã cập nhật trên nguồn.\nĐiều 2. Điều khoản thi hành\nCó hiệu lực thi hành.</main></body></html>`,
+      };
+    }
+    if (url.includes('996-2026-qd-ttg') && failBrokenUrl) {
+      return { ok: false, status: 500, text: async () => 'Internal Server Error' };
+    }
+    if (url.includes('996-2026-qd-ttg')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          `<html><head><title>Quyết định 996/2026/QĐ-TTg phục hồi sau thử lại</title></head><body><main>Điều 1. Nội dung khôi phục thành công.</main></body></html>`,
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () =>
+        `<html><head><title>Thông tư 995/2026/TT-BNNMT hướng dẫn kỹ thuật mới</title></head><body><main>Điều 1. Phạm vi\nHướng dẫn quan trắc môi trường định kỳ.</main></body></html>`,
+    };
+  };
+
+  try {
+    // 1. LẦN CHẠY 1 TRÊN POSTGRESQL THẬT: 1 CONTENT_CHANGED + 1 NEW + 1 FETCH_FAILED -> PARTIAL
+    const run1 = await runCrawler(testUserId, {
+      db: pgPool,
+      fetchImpl: pgMockFetch,
+      source: 'luatmoitruong.vn/scan-pg-test',
+      delayMs: 0,
+      docDelayMs: 0,
+    });
+    assert.ok(run1.scanRunId);
+    assert.equal(run1.scanStatus, 'PARTIAL');
+
+    // Bản da_xac_minh trong bảng vật lý PostgreSQL KHÔNG ĐƯỢC BỊ GHI ĐÈ
+    const verifiedCheck = await pgPool.query(
+      `SELECT ten, dieu_khoang, verification_status FROM laws WHERE id = $1`,
+      [testVerifiedLawId]
+    );
+    assert.equal(verifiedCheck.rows[0].ten, 'Nghị định 994/2026/NĐ-CP bản chính thức đã xác minh');
+    assert.equal(
+      verifiedCheck.rows[0].dieu_khoang[0].noi_dung,
+      'Nội dung đã xác minh trong PostgreSQL.'
+    );
+    assert.equal(verifiedCheck.rows[0].verification_status, 'da_xac_minh');
+
+    // 2. LẦN CHẠY 2 LIÊN TIẾP TRÊN CÙNG NGUỒN (sau khi URL lỗi đã sống lại hoặc giữ nguyên 2 URL đầu):
+    // Kiểm tra 2 URL đầu nhận diện đúng UNCHANGED trên PostgreSQL thật (kể cả forceFullCheck = true)
+    failBrokenUrl = false;
+    const run2 = await runCrawler(testUserId, {
+      db: pgPool,
+      fetchImpl: pgMockFetch,
+      source: 'luatmoitruong.vn/scan-pg-test',
+      delayMs: 0,
+      docDelayMs: 0,
+      forceFullCheck: true,
+    });
+    assert.equal(run2.scanStatus, 'COMPLETED');
+    const run2Unchanged = await listScanRunResults(pgPool, run2.scanRunId, { group: 'UNCHANGED' });
+    assert.ok(
+      run2Unchanged.results.some((r) => r.van_ban_id === testVerifiedLawId) &&
+        run2Unchanged.results.some((r) => r.van_ban_id === testNewLawId),
+      'Lần quét thứ 2 liên tiếp trên PostgreSQL phải xếp văn bản đã quét không đổi vào nhóm UNCHANGED'
+    );
+
+    // 3. THỬ LẠI (RETRY) mục lỗi của Lần chạy 1 -> tạo phiên RETRY mới độc lập, giữ nguyên lỗi ở Lần 1
+    const retryRes = await retryFailedScanResults(pgPool, {
+      runId: run1.scanRunId,
+      userId: testUserId,
+      runCrawlerFn: runCrawler,
+      crawlerOptions: { fetchImpl: pgMockFetch, delayMs: 0, docDelayMs: 0 },
+    });
+    assert.ok(retryRes.scanRunId > run2.scanRunId);
+    const origFailedAfterRetry = await listScanRunResults(pgPool, run1.scanRunId, {
+      group: 'FAILED',
+    });
+    assert.equal(
+      origFailedAfterRetry.results.length,
+      1,
+      'Lịch sử lỗi của lần quét gốc phải được bảo toàn nguyên vẹn'
+    );
+
+    // 4. PHÊ DUYỆT ĐỀ XUẤT THAY ĐỔI NỘI DUNG Ở LẦN 1 TRONG TRANSACTION POSTGRESQL
+    const run1ContentChanged = await listScanRunResults(pgPool, run1.scanRunId, {
+      group: 'CONTENT_CHANGED',
+    });
+    const targetProposal = run1ContentChanged.results.find(
+      (r) => r.van_ban_id === testVerifiedLawId
+    );
+    assert.ok(targetProposal);
+
+    const detailWithDiff = await getScanResultDetail(pgPool, run1.scanRunId, targetProposal.id);
+    assert.equal(detailWithDiff.diff.summary.clausesAddedCount, 1);
+
+    await reviewScanResult(pgPool, {
+      runId: run1.scanRunId,
+      resultId: targetProposal.id,
+      action: 'APPROVE',
+      note: 'Phê duyệt tích hợp PostgreSQL',
+      reviewerId: testUserId,
+    });
+
+    const afterApproveLaw = await pgPool.query(
+      `SELECT ten, dieu_khoang, verification_status FROM laws WHERE id = $1`,
+      [testVerifiedLawId]
+    );
+    assert.equal(
+      afterApproveLaw.rows[0].ten,
+      'Nghị định 994/2026/NĐ-CP bản chính thức đã xác minh (Bổ sung Phụ lục)'
+    );
+    assert.equal(afterApproveLaw.rows[0].dieu_khoang.length, 2);
+    assert.equal(afterApproveLaw.rows[0].verification_status, 'da_xac_minh');
+
+    const runsPage = await listScanRuns(pgPool, { source: 'scan-pg-test' });
+    assert.equal(runsPage.runs.length, 3);
+  } finally {
+    await pgPool.query(
+      `DELETE FROM lich_su_lan_quet WHERE nguon_du_lieu = 'luatmoitruong.vn/scan-pg-test'`
+    );
+    await pgPool.query(
+      `DELETE FROM rule_candidates WHERE law_id IN ($1, $2, 'qd_996_2026_scan_pg_test')`,
+      [testVerifiedLawId, testNewLawId]
+    );
+    await pgPool.query(`DELETE FROM law_rule_impacts WHERE law_id IN ($1, $2)`, [
+      testVerifiedLawId,
+      testNewLawId,
+    ]);
+    await pgPool.query(
+      `DELETE FROM thong_bao_phap_ly WHERE ma_luat IN ($1, $2, 'qd_996_2026_scan_pg_test')`,
+      [testVerifiedLawId, testNewLawId]
+    );
+    await pgPool.query(
+      `DELETE FROM laws WHERE id IN ($1, $2, 'qd_996_2026_scan_pg_test', 'qd_996_2026_qd_ttg_scan_pg_test') OR link LIKE '%scan-pg-test%'`,
+      [testVerifiedLawId, testNewLawId]
+    );
+  }
+});
